@@ -1,0 +1,65 @@
+### model
+model_name_or_path: E:\fl\models\Qwen2.5-1.5B-Instruct
+trust_remote_code: true
+
+### method
+stage: sft
+do_train: true
+do_predict: true
+finetuning_type: lora
+lora_rank: 8
+lora_target: all
+
+### control A (same data as DANN, but no domain-adversarial loss)
+use_domain_adversarial: false
+compute_classification_metrics: true
+
+### dataset
+dataset_dir: data
+dataset: exp_train_source_cond0,exp_adapt_target_cond1
+template: qwen
+cutoff_len: 1024
+max_samples: 100000
+preprocessing_num_workers: 16
+packing: false
+
+### output
+output_dir: saves\Qwen2-1.5B-Instruct\lora\controlA_feature_train0_adapt1_eval2
+logging_strategy: steps
+logging_steps: 10
+logging_first_step: true
+eval_strategy: steps
+eval_steps: 200
+save_strategy: steps
+save_steps: 200
+save_total_limit: 3
+load_best_model_at_end: true
+metric_for_best_model: eval_bleu-4
+greater_is_better: true
+plot_loss: true
+overwrite_output_dir: false
+save_only_model: false
+report_to: none
+
+### train
+per_device_train_batch_size: 8
+gradient_accumulation_steps: 2
+learning_rate: 1.0e-4
+num_train_epochs: 10.0
+lr_scheduler_type: cosine
+warmup_ratio: 0.1
+bf16: true
+ddp_timeout: 180000000
+resume_from_checkpoint: null
+
+### generation (deterministic)
+do_sample: false
+temperature: 0.0
+top_p: 1.0
+predict_with_generate: true
+max_new_tokens: 16
+
+### eval / predict
+do_eval: true
+eval_dataset: exp_eval_cond2
+per_device_eval_batch_size: 8

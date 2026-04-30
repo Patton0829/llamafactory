@@ -158,7 +158,24 @@ def _load_single_dataset(
         max_samples = min(data_args.max_samples, len(dataset))
         dataset = dataset.select(range(max_samples))
 
-    return align_dataset(dataset, dataset_attr, data_args, training_args)
+    dataset = align_dataset(dataset, dataset_attr, data_args, training_args)
+    if dataset_attr.domain_id is not None:
+        domain_id = int(dataset_attr.domain_id)
+        map_kwargs = {}
+        if not data_args.streaming:
+            map_kwargs = dict(
+                num_proc=data_args.preprocessing_num_workers,
+                load_from_cache_file=(not data_args.overwrite_cache) or (training_args.local_process_index != 0),
+                desc="Injecting domain_id",
+            )
+
+        dataset = dataset.map(
+            lambda _: {"domain_id": domain_id},
+            batched=False,
+            **map_kwargs,
+        )
+
+    return dataset
 
 
 def _get_merged_dataset(

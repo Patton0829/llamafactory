@@ -16,6 +16,7 @@
 # limitations under the License.
 
 import json
+import math
 import os
 from functools import partial
 from types import MethodType
@@ -23,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 
 import numpy as np
 import torch
+import torch.nn as nn
 from transformers import Seq2SeqTrainer
 from typing_extensions import override
 
@@ -42,6 +44,32 @@ if TYPE_CHECKING:
 
 
 logger = logging.get_logger(__name__)
+
+
+class _GradientReversalFunction(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x: "torch.Tensor", lambda_: float) -> "torch.Tensor":
+        ctx.lambda_ = lambda_
+        return x.view_as(x)
+
+    @staticmethod
+    def backward(ctx, grad_output: "torch.Tensor") -> tuple["torch.Tensor", None]:
+        return -ctx.lambda_ * grad_output, None
+
+
+class DomainAdversarialHead(nn.Module):
+    def __init__(self, input_size: int, hidden_size: int, output_size: int, dropout: float) -> None:
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(input_size, hidden_size),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_size, output_size),
+        )
+
+    def forward(self, features: "torch.Tensor", grl_lambda: float) -> "torch.Tensor":
+        reversed_features = _GradientReversalFunction.apply(features, grl_lambda)
+        return self.net(reversed_features)
 
 
 class CustomSeq2SeqTrainer(Seq2SeqTrainer):
@@ -127,6 +155,72 @@ class CustomSeq2SeqTrainer(Seq2SeqTrainer):
         if training_args.fp8 and hasattr(self, "accelerator"):  # verify FP8 status after trainer initialization
             verify_fp8_status(self.accelerator, training_args)
 
+        self.domain_head: Optional[DomainAdversarialHead] = None
+        self._warned_missing_domain_ids = False
+        if self.finetuning_args.use_domain_adversarial:
+            if self.finetuning_args.use_asft_loss or self.finetuning_args.use_dft_loss or self.finetuning_args.use_eaft_loss:
+                raise ValueError(
+                    "Domain adversarial training is not compatible with ASFT/DFT/EAFT loss in current implementation."
+                )
+
+            hidden_size = getattr(self.model.config, "hidden_size", None)
+            if hidden_size is None and hasattr(self.model.config, "text_config"):
+                hidden_size = getattr(self.model.config.text_config, "hidden_size", None)
+            if hidden_size is None:
+                raise ValueError("Cannot infer hidden_size from model config for domain adversarial training.")
+
+            domain_num_labels = self.finetuning_args.domain_num_labels
+            if domain_num_labels is None:
+                domain_num_labels = self._infer_domain_num_labels(kwargs.get("train_dataset"))
+                logger.info_rank0(f"Inferred `domain_num_labels={domain_num_labels}` from train dataset.")
+
+            self.domain_head = DomainAdversarialHead(
+                input_size=int(hidden_size),
+                hidden_size=self.finetuning_args.domain_classifier_hidden_size,
+                output_size=int(domain_num_labels),
+                dropout=self.finetuning_args.domain_classifier_dropout,
+            )
+            self.model.add_module("_lf_domain_classifier", self.domain_head)
+
+    def _infer_domain_num_labels(self, train_dataset: Optional["Dataset"]) -> int:
+        if train_dataset is None or not hasattr(train_dataset, "column_names") or "domain_ids" not in train_dataset.column_names:
+            raise ValueError(
+                "`domain_num_labels` is required when train dataset does not contain `domain_ids` column."
+            )
+
+        domain_column = train_dataset["domain_ids"]
+        try:
+            domain_values = domain_column.to_pylist()
+        except AttributeError:
+            domain_values = list(domain_column)
+
+        if len(domain_values) == 0:
+            raise ValueError("Cannot infer `domain_num_labels` from empty `domain_ids` column.")
+
+        return int(max(int(x) for x in domain_values) + 1)
+
+    def _compute_grl_lambda(self) -> float:
+        max_steps = max(self.state.max_steps, 1)
+        progress = min(max(self.state.global_step / max_steps, 0.0), 1.0)
+        grl_lambda = self.finetuning_args.domain_grl_max_lambda * (2.0 / (1.0 + math.exp(-10.0 * progress)) - 1.0)
+
+        warmup_steps = self.finetuning_args.domain_grl_warmup_steps
+        if warmup_steps > 0:
+            warmup_scale = min(self.state.global_step / warmup_steps, 1.0)
+            grl_lambda = grl_lambda * warmup_scale
+
+        return float(grl_lambda)
+
+    @staticmethod
+    def _masked_mean_pooling(hidden_states: "torch.Tensor", attention_mask: Optional["torch.Tensor"]) -> "torch.Tensor":
+        if attention_mask is None or attention_mask.dim() != 2:
+            return hidden_states.mean(dim=1)
+
+        mask = attention_mask.to(hidden_states.device).unsqueeze(-1).type_as(hidden_states)
+        summed = (hidden_states * mask).sum(dim=1)
+        denom = mask.sum(dim=1).clamp(min=1e-6)
+        return summed / denom
+
     @override
     def create_optimizer(self) -> "torch.optim.Optimizer":
         if self.optimizer is None:
@@ -149,6 +243,34 @@ class CustomSeq2SeqTrainer(Seq2SeqTrainer):
 
     @override
     def compute_loss(self, model, inputs, *args, **kwargs):
+        if self.finetuning_args.use_domain_adversarial:
+            return_outputs = kwargs.get("return_outputs", False)
+            domain_ids = inputs.pop("domain_ids", None)
+            if domain_ids is None:
+                if not self._warned_missing_domain_ids:
+                    logger.warning_rank0_once(
+                        "`use_domain_adversarial=True` but `domain_ids` is missing in batch; domain loss is skipped."
+                    )
+                    self._warned_missing_domain_ids = True
+                outputs = model(**inputs)
+                loss = outputs.loss
+                return (loss, outputs) if return_outputs else loss
+
+            outputs = model(**inputs, output_hidden_states=True)
+            lm_loss = outputs.loss
+            if outputs.hidden_states is None:
+                raise ValueError("Model did not return hidden_states. Domain adversarial training requires hidden states.")
+
+            if self.domain_head is None:
+                raise ValueError("Domain classifier is not initialized.")
+
+            pooled_hidden = self._masked_mean_pooling(outputs.hidden_states[-1], inputs.get("attention_mask", None))
+            grl_lambda = self._compute_grl_lambda()
+            domain_logits = self.domain_head(pooled_hidden, grl_lambda=grl_lambda)
+            domain_loss = torch.nn.functional.cross_entropy(domain_logits, domain_ids.to(domain_logits.device))
+            total_loss = lm_loss + self.finetuning_args.domain_loss_weight * domain_loss
+            return (total_loss, outputs) if return_outputs else total_loss
+
         if self.finetuning_args.use_asft_loss:
             with torch.no_grad():
                 ref_outputs = self.ref_model(

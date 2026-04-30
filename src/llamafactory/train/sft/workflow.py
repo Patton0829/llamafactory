@@ -15,6 +15,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 from typing import TYPE_CHECKING, Optional
 
 from ...data import SFTDataCollatorWith4DAttentionMask, get_dataset, get_template_and_fix_tokenizer
@@ -26,6 +27,7 @@ from ...extras.ploting import plot_loss
 from ...model import load_model, load_tokenizer
 from ..trainer_utils import create_modelcard_and_push, create_ref_model
 from .metric import ComputeAccuracy, ComputeSimilarity, eval_logit_processor
+from .classification_eval import compute_and_save_classification_metrics
 from .trainer import CustomSeq2SeqTrainer
 
 
@@ -38,6 +40,32 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
+def _save_acc_history(trainer: "CustomSeq2SeqTrainer", output_dir: str) -> None:
+    if not trainer.is_world_process_zero():
+        return
+
+    history = []
+    for item in trainer.state.log_history:
+        if "eval_accuracy" in item:
+            history.append(
+                {
+                    "step": item.get("step"),
+                    "epoch": item.get("epoch"),
+                    "eval_accuracy": item.get("eval_accuracy"),
+                    "eval_bleu-4": item.get("eval_bleu-4"),
+                    "eval_rouge-1": item.get("eval_rouge-1"),
+                    "eval_rouge-2": item.get("eval_rouge-2"),
+                    "eval_rouge-l": item.get("eval_rouge-l"),
+                }
+            )
+
+    output_path = f"{output_dir}/acc_history.json"
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump({"points": history}, f, ensure_ascii=False, indent=2)
+
+    logger.info_rank0(f"Saved accuracy history to {output_path} ({len(history)} points).")
+
+
 def run_sft(
     model_args: "ModelArguments",
     data_args: "DataArguments",
@@ -46,8 +74,13 @@ def run_sft(
     generating_args: "GeneratingArguments",
     callbacks: Optional[list["TrainerCallback"]] = None,
 ):
+    if finetuning_args.use_domain_adversarial and data_args.packing:
+        raise ValueError("`use_domain_adversarial` does not support sequence packing.")
+
     tokenizer_module = load_tokenizer(model_args)
     tokenizer = tokenizer_module["tokenizer"]
+    if training_args.predict_with_generate:
+        tokenizer.padding_side = "left"  # decoder-only generation requires left padding
     template = get_template_and_fix_tokenizer(tokenizer, data_args)
     dataset_module = get_dataset(template, model_args, data_args, training_args, stage="sft", **tokenizer_module)
     model = load_model(tokenizer, model_args, finetuning_args, training_args.do_train)
@@ -121,6 +154,10 @@ def run_sft(
         model.config.use_cache = False
 
     else:
+        if finetuning_args.use_domain_adversarial and training_args.remove_unused_columns:
+            logger.warning_rank0("Setting `remove_unused_columns=False` for domain adversarial training.")
+            training_args.remove_unused_columns = False
+
         trainer = CustomSeq2SeqTrainer(
             model=model,
             args=training_args,
@@ -173,6 +210,17 @@ def run_sft(
         trainer.log_metrics("predict", predict_results.metrics)
         trainer.save_metrics("predict", predict_results.metrics)
         trainer.save_predictions(dataset_module["eval_dataset"], predict_results, generating_args.skip_special_tokens)
+        if finetuning_args.compute_classification_metrics:
+            prediction_file = f"{training_args.output_dir}/generated_predictions.jsonl"
+            metrics_file = f"{training_args.output_dir}/classification_metrics.json"
+            cls_metrics = compute_and_save_classification_metrics(prediction_file, metrics_file)
+            logger.info_rank0(
+                "Saved classification metrics to {} (accuracy={:.4f}, macro_f1={:.4f}).".format(
+                    metrics_file, cls_metrics["accuracy"], cls_metrics["macro_f1"]
+                )
+            )
+
+    _save_acc_history(trainer, training_args.output_dir)
 
     # Create model card
     create_modelcard_and_push(trainer, model_args, data_args, training_args, finetuning_args)

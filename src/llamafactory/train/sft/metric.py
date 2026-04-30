@@ -44,6 +44,10 @@ if is_rouge_available():
     from rouge_chinese import Rouge  # type: ignore
 
 
+def _normalize_text(text: str) -> str:
+    return " ".join(text.strip().split()).lower()
+
+
 def eval_logit_processor(logits: "torch.Tensor", labels: "torch.Tensor") -> "torch.Tensor":
     r"""Compute the token with the largest likelihood to reduce memory footprint."""
     if isinstance(logits, (list, tuple)):
@@ -98,7 +102,7 @@ class ComputeSimilarity:
         if hasattr(self, "score_dict"):
             result = {k: float(np.mean(v)) for k, v in self.score_dict.items()}
 
-        self.score_dict = {"rouge-1": [], "rouge-2": [], "rouge-l": [], "bleu-4": []}
+        self.score_dict = {"rouge-1": [], "rouge-2": [], "rouge-l": [], "bleu-4": [], "accuracy": []}
         return result
 
     def __post_init__(self):
@@ -129,6 +133,7 @@ class ComputeSimilarity:
 
             bleu_score = sentence_bleu([list(label)], list(pred), smoothing_function=SmoothingFunction().method3)
             self.score_dict["bleu-4"].append(round(bleu_score * 100, 4))
+            self.score_dict["accuracy"].append(float(_normalize_text(pred) == _normalize_text(label)))
 
         if compute_result:
             return self._dump()

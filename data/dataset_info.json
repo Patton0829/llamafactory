@@ -1,4 +1,68 @@
 {
+  "test_data_adaptive_3":{
+    "file_name":"test_data_adaptive_3.json"
+  },
+  "test_data_adaptive_2":{
+    "file_name":"test_data_adaptive_2.json"
+  },
+  "test_data_adaptive_1":{
+    "file_name":"test_data_adaptive_1.json"
+  },
+  "test_data_feature_3":{
+    "file_name":"test_data_feature_3.json"
+  },
+  "test_data_feature_2":{
+    "file_name": "test_data_feature_2.json"
+  },
+  "test_data_feature_1":{
+    "file_name": "test_data_feature_1.json"
+  },
+  "test_data_adaptive":{
+    "file_name": "test_data_adaptive.json"
+  },
+  "train_data_adaptive":{
+    "file_name": "train_data_adaptive.json"
+  },
+  "test_data_feature":{
+    "file_name": "test_data_feature.json"
+  },
+  "train_data_feature":{
+    "file_name": "train_data_feature.json"
+  },
+  "dann_source_feature_cond0":{
+    "file_name": "train_data_feature.json",
+    "domain_id": 0
+  },
+  "dann_target_feature_cond1":{
+    "file_name": "test_data_feature_1.json",
+    "domain_id": 1
+  },
+  "dann_eval_feature_cond2":{
+    "file_name": "test_data_feature_2.json"
+  },
+  "dann_eval_feature_cond3":{
+    "file_name": "test_data_feature_3.json"
+  },
+  "exp_train_source_cond0":{
+    "file_name": "train_data_feature.json",
+    "domain_id": 0
+  },
+  "exp_adapt_target_cond1":{
+    "file_name": "test_data_feature_1.json",
+    "domain_id": 1
+  },
+  "exp_eval_cond2":{
+    "file_name": "test_data_feature_2.json"
+  },
+  "exp_eval_cond3":{
+    "file_name": "test_data_feature_3.json"
+  },
+  "jnu_test_with_labels":{
+    "file_name": "jnu_test_with_labels.json"
+  },
+  "jnu_train":{
+    "file_name":"jnu_train.json"
+  },
   "identity": {
     "file_name": "identity.json"
   },

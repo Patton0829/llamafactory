@@ -107,6 +107,10 @@ class MultiModalDataCollatorForSeq2Seq(DataCollatorForSeq2Seq):
             self.get_rope_func = None
 
     def __call__(self, features: list[dict[str, Any]]) -> dict[str, "torch.Tensor"]:
+        domain_ids = None
+        if len(features) > 0 and "domain_ids" in features[0]:
+            domain_ids = [int(feature.pop("domain_ids")) for feature in features]
+
         batch_images, batch_videos, batch_audios = [], [], []
         batch_imglens, batch_vidlens, batch_audlens, batch_input_ids = [], [], [], []
         for feature in features:
@@ -249,7 +253,13 @@ class MultiModalDataCollatorForSeq2Seq(DataCollatorForSeq2Seq):
         if "image_bound" in features:  # for minicpmv inputs
             bsz, seq_length = features["input_ids"].shape
             features["position_ids"] = torch.arange(seq_length).long().repeat(bsz, 1)
-            return {"data": features, "input_ids": features["input_ids"], "labels": features["labels"]}
+            output = {"data": features, "input_ids": features["input_ids"], "labels": features["labels"]}
+            if domain_ids is not None:
+                output["domain_ids"] = torch.tensor(domain_ids, dtype=torch.long)
+            return output
+
+        if domain_ids is not None:
+            features["domain_ids"] = torch.tensor(domain_ids, dtype=torch.long)
 
         return features
 

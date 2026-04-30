@@ -111,6 +111,8 @@ class SupervisedDatasetProcessor(DatasetProcessor):
             model_inputs["images"].append(examples["_images"][i])
             model_inputs["videos"].append(examples["_videos"][i])
             model_inputs["audios"].append(examples["_audios"][i])
+            if "domain_id" in examples:
+                model_inputs["domain_ids"].append(int(examples["domain_id"][i]))
 
         return model_inputs
 
@@ -128,6 +130,9 @@ class PackedSupervisedDatasetProcessor(SupervisedDatasetProcessor):
         # TODO: use `position_ids` to achieve packing
         # build inputs with format `<bos> X1 Y1 <eos> <bos> X2 Y2 <eos>`
         # and labels with format `<ignore> ... <ignore> Y1 <eos> <ignore> ... <ignore> Y2 <eos>`
+        if "domain_id" in examples:
+            raise ValueError("Sequence packing is not supported with `domain_id` because packed samples mix domains.")
+
         valid_num = 0
         batch_input_ids, batch_labels, batch_images, batch_videos, batch_audios = [], [], [], [], []
         lengths = []

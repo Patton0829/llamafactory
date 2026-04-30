@@ -1,0 +1,10 @@
+
+训练：
+llamafactory-cli train "examples/train_lora/qwen25_15b_lora_sft_dann_feature_0_to_1.yaml"
+llamafactory-cli train "examples/train_lora/qwen25_15b_lora_sft_controlA_feature_0_plus_1.yaml"
+
+
+
+续训：
+llamafactory-cli train "examples/train_lora/qwen25_15b_lora_sft_dann_feature_0_to_1.yaml" \
+  resume_from_checkpoint="saves/Qwen2-1.5B-Instruct/lora/dann_feature_0_to_1/checkpoint-3200"

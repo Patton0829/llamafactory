@@ -538,6 +538,43 @@ class FinetuningArguments(
         default=False,
         metadata={"help": "Whether or not to compute effective tokens per second."},
     )
+    compute_classification_metrics: bool = field(
+        default=False,
+        metadata={
+            "help": (
+                "Whether or not to compute exact-match classification metrics from generated_predictions.jsonl "
+                "after prediction and save them to classification_metrics.json."
+            )
+        },
+    )
+    use_domain_adversarial: bool = field(
+        default=False,
+        metadata={"help": "Whether or not to enable domain-adversarial training (DANN) in SFT."},
+    )
+    domain_loss_weight: float = field(
+        default=0.1,
+        metadata={"help": "Weight of the domain classification loss in domain-adversarial training."},
+    )
+    domain_num_labels: int | None = field(
+        default=None,
+        metadata={"help": "Number of domain labels. If None, it will be inferred from train dataset `domain_ids`."},
+    )
+    domain_classifier_hidden_size: int = field(
+        default=256,
+        metadata={"help": "Hidden size of the domain classifier MLP."},
+    )
+    domain_classifier_dropout: float = field(
+        default=0.1,
+        metadata={"help": "Dropout rate used in domain classifier MLP."},
+    )
+    domain_grl_max_lambda: float = field(
+        default=1.0,
+        metadata={"help": "Maximum gradient reversal coefficient."},
+    )
+    domain_grl_warmup_steps: int = field(
+        default=0,
+        metadata={"help": "Warmup steps for linearly scaling up the gradient reversal coefficient."},
+    )
 
     def __post_init__(self):
         def split_arg(arg):
@@ -582,6 +619,24 @@ class FinetuningArguments(
 
         if self.pissa_init and (self.stage in ["ppo", "kto"] or self.use_ref_model):
             raise ValueError("Cannot use PiSSA for current training stage.")
+
+        if self.use_domain_adversarial and self.stage != "sft":
+            raise ValueError("`use_domain_adversarial` is only supported in SFT stage.")
+
+        if self.use_domain_adversarial and self.domain_loss_weight <= 0:
+            raise ValueError("`domain_loss_weight` must be positive when using domain adversarial training.")
+
+        if self.use_domain_adversarial and self.domain_classifier_hidden_size <= 0:
+            raise ValueError("`domain_classifier_hidden_size` must be positive.")
+
+        if self.use_domain_adversarial and not (0.0 <= self.domain_classifier_dropout < 1.0):
+            raise ValueError("`domain_classifier_dropout` must be in [0, 1).")
+
+        if self.use_domain_adversarial and self.domain_grl_max_lambda < 0:
+            raise ValueError("`domain_grl_max_lambda` must be non-negative.")
+
+        if self.use_domain_adversarial and self.domain_grl_warmup_steps < 0:
+            raise ValueError("`domain_grl_warmup_steps` must be non-negative.")
 
         if self.finetuning_type != "lora":
             if self.loraplus_lr_ratio is not None:
